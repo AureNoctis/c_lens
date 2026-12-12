@@ -14,7 +14,7 @@ if "%debug%"=="1"   set "MODE=debug"
 if "%release%"=="1" set "MODE=release"
 
 set "CC=clang"
-set "INCLUDES="
+set "INCLUDES=-I%WORKSPACE_DIR%\src"
 set "RELEASE_FLAGS=-O3 -DNDEBUG=1"
 set "DEBUG_FLAGS=-g -O0 -DDEBUG=1"
 

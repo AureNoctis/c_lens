@@ -28,14 +28,18 @@ typedef struct {
 	i32 y;
 } Screen_dimension;
 
+typedef struct {
+	HWND		   handle;
+	u8*			   pixels;
+	u32 		   stride;
+	u32 		   image_size;
+	BITMAPINFO	   bitmap_info;
+} Overlay;
+
 // WAD : Window Associated Data
 typedef struct {
 	Screen_dimension  screen;
-	u8*				  pixels;
-	HWND			  overlay;
-	wchar_t const*	  overlay_class_name;
-	wchar_t const*	  overlay_name;
-    BITMAPINFO        bitmap_info;
+    Overlay           overlay;
 } WAD;
 
 // ==============================================
@@ -50,7 +54,7 @@ typedef struct {
 //                  functions
 // ==============================================
 
-WAD* init_window_associated_data(Arena* arena, const wchar_t* overlay_class_name, const wchar_t* overlay_name){
+WAD* init_window_associated_data(Arena* arena){
 
 	WAD* wad = (WAD*)arena_push_type(arena, WAD);
 
@@ -59,19 +63,16 @@ WAD* init_window_associated_data(Arena* arena, const wchar_t* overlay_class_name
 	wad->screen.x		= GetSystemMetrics(SM_XVIRTUALSCREEN);
 	wad->screen.y		= GetSystemMetrics(SM_YVIRTUALSCREEN);
 
-	wad->overlay_class_name = overlay_class_name;
-	wad->overlay_name		= overlay_name;
+	wad->overlay.bitmap_info.bmiHeader.biSize		 = sizeof(BITMAPINFOHEADER);
+	wad->overlay.bitmap_info.bmiHeader.biWidth		 = wad->screen.width;
+	wad->overlay.bitmap_info.bmiHeader.biHeight		 = -wad->screen.height; // Top-down image
+	wad->overlay.bitmap_info.bmiHeader.biPlanes		 = 1;
+	wad->overlay.bitmap_info.bmiHeader.biBitCount	 = 32;
+	wad->overlay.bitmap_info.bmiHeader.biCompression = BI_RGB;
 
-	wad->bitmap_info.bmiHeader.biSize		 = sizeof(BITMAPINFOHEADER);
-	wad->bitmap_info.bmiHeader.biWidth		 = wad->screen.width;
-	wad->bitmap_info.bmiHeader.biHeight		 = -wad->screen.height; // Top-down image
-	wad->bitmap_info.bmiHeader.biPlanes		 = 1;
-	wad->bitmap_info.bmiHeader.biBitCount	 = 32;
-	wad->bitmap_info.bmiHeader.biCompression = BI_RGB;
-
-	DWORD stride						   = wad->screen.width * 4;
-	DWORD image_size					   = stride * (DWORD)wad->screen.height;
-	wad->bitmap_info.bmiHeader.biSizeImage = image_size;
+	wad->overlay.stride							   = wad->screen.width * 4;
+	wad->overlay.image_size						   = wad->overlay.stride * (DWORD)wad->screen.height;
+	wad->overlay.bitmap_info.bmiHeader.biSizeImage = wad->overlay.image_size;
 
 	return wad;
 }
@@ -81,7 +82,7 @@ HWND create_overlay(HINSTANCE hInstance, WAD* wad){
 
 	HWND overlay = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
-            wad->overlay_class_name, wad->overlay_name,
+            L"ai_overlay_class", L"ai_overlay",
             WS_POPUP,
             wad->screen.x, wad->screen.y,
             wad->screen.width, wad->screen.height,
@@ -99,11 +100,11 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 			PAINTSTRUCT ps;
 			HDC			hdc = BeginPaint(window, &ps);
 
-			if (wad->pixels != NULL) {
+			if (wad->overlay.pixels != NULL) {
 
 				StretchDIBits(hdc, 0, 0, wad->screen.width, wad->screen.height, // Destination
 							  0, 0, wad->screen.width, wad->screen.height,	  // Source
-							  wad->pixels, &wad->bitmap_info, DIB_RGB_COLORS, SRCCOPY);
+							  wad->overlay.pixels, &wad->overlay.bitmap_info, DIB_RGB_COLORS, SRCCOPY);
 			}
 
 			EndPaint(window, &ps);
@@ -111,7 +112,7 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 		}
 		case WM_KEYDOWN: {
 			if (wparam == VK_ESCAPE) {
-				ShowWindow(wad->overlay, SW_HIDE);
+				ShowWindow(wad->overlay.handle, SW_HIDE);
 			}
             return 0;
 		} break;
@@ -122,8 +123,6 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 		} break;
 
 		case WM_DESTROY: {
-			UnregisterHotKey(NULL, START_HOTKEY_ID);
-			UnregisterHotKey(NULL, CLOSE_HOTKEY_ID);
 			PostQuitMessage(0);
             return 0;
 		} break;
@@ -133,7 +132,7 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 	}
 }
 
-u32 capture_entire_screen(WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc, HBITMAP bitmap, u8** pixels){
+u32 capture_entire_screen(Arena* arena, WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc, HBITMAP bitmap, u8** pixels){
     if (!screen_dc || !overlay_dc || !memory_dc || !bitmap){
         fprintf(stderr, "[ERROR] : Argument(s) is/are invalid\n");
         return 0; 
@@ -150,10 +149,10 @@ u32 capture_entire_screen(WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc
     SelectObject(memory_dc, old_bitmap);
 	
     if ((*pixels) == NULL){
-        *pixels = malloc(wad->bitmap_info.bmiHeader.biSizeImage);
+        *pixels = arena_push_array(arena, char, wad->overlay.bitmap_info.bmiHeader.biSizeImage);
     }
     
-    u32 lines = GetDIBits(screen_dc, bitmap, 0, (UINT)wad->screen.height, *pixels, &wad->bitmap_info, DIB_RGB_COLORS);
+    u32 lines = GetDIBits(screen_dc, bitmap, 0, (UINT)wad->screen.height, *pixels, &wad->overlay.bitmap_info, DIB_RGB_COLORS);
     if (lines != wad->screen.height){
         fprintf(stderr, "[ERROR] : GetDIBits failed: %lu\n", GetLastError());
         return 0;
@@ -161,6 +160,25 @@ u32 capture_entire_screen(WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc
     return 1; 
 }
 
+int shadow_effect(u8* pixel, u32 width, u32 height, f32 darkness_level){
+    if(!pixel){
+        fprintf(stderr, "[ERROR] : Invalid Pixel pointer: %p", pixel);
+        return 0;
+    }
+    
+    f32 factor = 1.0f - darkness_level;
+
+    for(int i = 0; i < width*height; i++){
+        
+        u32 index = i*4;
+
+        *(pixel + index + 0) *= factor;
+		*(pixel + index + 1) *= factor;
+		*(pixel + index + 2) *= factor;
+	}
+
+    return 1;
+}
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd){
     (void)hPrevInstance;
@@ -172,12 +190,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
 
     Arena* arena = arena_alloc(GB(1));
-	WAD*   wad	 = (WAD*)init_window_associated_data(arena, L"ai_overlay_class", L"ai_overlay");
+	WAD*   wad	 = (WAD*)init_window_associated_data(arena);
 
 	WNDCLASSW wc     = {0};
     wc.lpfnWndProc   = overlay_callback;
     wc.hInstance     = hInstance;
-    wc.lpszClassName = wad->overlay_class_name;
+    wc.lpszClassName = L"ai_overlay_class";
     wc.hCursor       = LoadCursorW(NULL, IDC_CROSS);
 
     if(!RegisterClassW(&wc)){
@@ -185,12 +203,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         exit(1);
     }
 
-    if(!RegisterHotKey(NULL, START_HOTKEY_ID, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, VK_RETURN)){
+	if (!RegisterHotKey(NULL, START_HOTKEY_ID, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, VK_RETURN) ||
+		!RegisterHotKey(NULL, CLOSE_HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, 'Q')) {
+
 		MessageBoxW(NULL, L"Failed to register start hotkey", L"ERROR", MB_OK | MB_ICONERROR);
-		exit(1);
-	}
-	if(!RegisterHotKey(NULL, CLOSE_HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, 'Q')) {
-		MessageBoxW(NULL, L"Failed to register close hotkey", L"ERROR", MB_OK | MB_ICONERROR);
 		exit(1);
 	}
 
@@ -202,10 +218,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	HDC overlay_dc;
 
 
-	wad->overlay = create_overlay(hInstance, wad);
-	SetWindowLongPtrW(wad->overlay, GWLP_USERDATA, (LONG_PTR)wad);
-	SetLayeredWindowAttributes(wad->overlay, 0, 255, LWA_ALPHA);
-	overlay_dc = GetDC(wad->overlay);
+	wad->overlay.handle  = create_overlay(hInstance, wad);
+	SetWindowLongPtrW(wad->overlay.handle, GWLP_USERDATA, (LONG_PTR)wad);
+	SetLayeredWindowAttributes(wad->overlay.handle, 0, 255, LWA_ALPHA);
+	overlay_dc = GetDC(wad->overlay.handle);
 
 
 
@@ -216,17 +232,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         if(msg.message == WM_HOTKEY){
             if(msg.wParam == START_HOTKEY_ID){
 
-				capture_entire_screen(wad, screen_dc, overlay_dc, memory_dc, bitmap, &wad->pixels);
-                if(!wad->pixels){
+                if(!capture_entire_screen(arena, wad, screen_dc, overlay_dc, memory_dc, bitmap, &wad->overlay.pixels)){
                     fprintf(stderr, "[ERROR] : Unable to capture screen\n");
                     exit(1);
                 }
-
-				ShowWindow(wad->overlay, SW_SHOW);
+                if(!shadow_effect(wad->overlay.pixels, wad->screen.width, wad->screen.height, 0.3f)){
+                    fprintf(stderr, "[ERROR] : Unable to apply shadow effect\n");
+                }
+				ShowWindow(wad->overlay.handle, SW_SHOW);
             }
             else if(msg.wParam == CLOSE_HOTKEY_ID){
-                if(wad->overlay != NULL)
-    				PostMessage(wad->overlay, WM_CLOSE, 0, 0);
+                if(wad->overlay.handle != NULL)
+    				PostMessage(wad->overlay.handle, WM_CLOSE, 0, 0);
                 else
                     PostQuitMessage(0); // if overlay creation failed 
 			}
@@ -236,5 +253,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         }
     }
 
-    return 0;
+	UnregisterHotKey(NULL, START_HOTKEY_ID);
+	UnregisterHotKey(NULL, CLOSE_HOTKEY_ID);
+
+	return 0;
 }
