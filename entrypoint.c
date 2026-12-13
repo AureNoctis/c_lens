@@ -5,9 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "utils.c"
 #define ARENA_IMPLEMENTATION
 #include "arena.h"
+#include "utils.c"
+#include "effects.c"
 
 #pragma comment(lib, "User32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -46,8 +47,10 @@ typedef struct {
 //                   globals
 // ==============================================
 
-
-
+u32 start_x	  = 0;
+u32 start_y	  = 0;
+u8	l_down	  = 0;
+u8	l_pressed = 0;
 
 
 // ==============================================
@@ -117,6 +120,25 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
             return 0;
 		} break;
 
+        case WM_LBUTTONDOWN: {
+			start_x	   = (u32)(lparam & ((1ull << 16) - 1));
+			start_y	   = (u32)(lparam >> 16);
+
+			return 0;
+        } break;
+
+        case WM_MOUSEMOVE: {
+            if (wparam & MK_LBUTTON){
+				u32 curr_x = (u32)(lparam & ((1ull << 16) - 1));
+				u32 curr_y = (u32)(lparam >> 16);
+
+				// rect_bright_effect(wad->overlay.pixels, wad->overlay.stride, start_x, start_y, curr_x, curr_y, 1.857f);
+				// InvalidateRect(wad->overlay.handle, NULL, FALSE);
+			}
+
+            return 0;
+        } break;
+
 		case WM_CLOSE: {
 			DestroyWindow(window);
             return 0;
@@ -160,25 +182,6 @@ u32 capture_entire_screen(Arena* arena, WAD* wad, HDC screen_dc, HDC overlay_dc,
     return 1; 
 }
 
-int shadow_effect(u8* pixel, u32 width, u32 height, f32 darkness_level){
-    if(!pixel){
-        fprintf(stderr, "[ERROR] : Invalid Pixel pointer: %p", pixel);
-        return 0;
-    }
-    
-    f32 factor = 1.0f - darkness_level;
-
-    for(int i = 0; i < width*height; i++){
-        
-        u32 index = i*4;
-
-        *(pixel + index + 0) *= factor;
-		*(pixel + index + 1) *= factor;
-		*(pixel + index + 2) *= factor;
-	}
-
-    return 1;
-}
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd){
     (void)hPrevInstance;
@@ -236,11 +239,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                     fprintf(stderr, "[ERROR] : Unable to capture screen\n");
                     exit(1);
                 }
-                if(!shadow_effect(wad->overlay.pixels, wad->screen.width, wad->screen.height, 0.3f)){
+                if(!rect_shadow_effect(wad->overlay.pixels, wad->overlay.stride, 0, 0, wad->screen.width - 1, wad->screen.height - 1, 0.3f)){
                     fprintf(stderr, "[ERROR] : Unable to apply shadow effect\n");
                 }
+
 				ShowWindow(wad->overlay.handle, SW_SHOW);
-            }
+				InvalidateRect(wad->overlay.handle, NULL, FALSE);
+			}
             else if(msg.wParam == CLOSE_HOTKEY_ID){
                 if(wad->overlay.handle != NULL)
     				PostMessage(wad->overlay.handle, WM_CLOSE, 0, 0);
