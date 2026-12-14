@@ -7,8 +7,9 @@
 
 #define ARENA_IMPLEMENTATION
 #include "arena.h"
+#define EFFECTS_IMPLEMENTATION
+#include "effects.h"
 #include "utils.c"
-#include "effects.c"
 
 #pragma comment(lib, "User32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -31,7 +32,8 @@ typedef struct {
 
 typedef struct {
 	HWND		   handle;
-	u8*			   pixels;
+	u8*			   current_pixel_buffer;
+	u8*			   original_pixel_buffer;
 	u32 		   stride;
 	u32 		   image_size;
 	BITMAPINFO	   bitmap_info;
@@ -47,10 +49,9 @@ typedef struct {
 //                   globals
 // ==============================================
 
-u32 start_x	  = 0;
-u32 start_y	  = 0;
-u8	l_down	  = 0;
-u8	l_pressed = 0;
+u32 start_x				   = 0;
+u32 start_y				   = 0;
+u8	left_mouse_button_down = 0;
 
 
 // ==============================================
@@ -94,23 +95,38 @@ HWND create_overlay(HINSTANCE hInstance, WAD* wad){
     return overlay;
 }
 
+void display_buffer(HWND window, WAD* wad, u8* pixel_buffer){
+	PAINTSTRUCT ps;
+	HDC			hdc = BeginPaint(window, &ps);
+
+	if (pixel_buffer != NULL) {
+
+		StretchDIBits(hdc, 0, 0, wad->screen.width, wad->screen.height, // Destination
+					  0, 0, wad->screen.width, wad->screen.height,		// Source
+					  pixel_buffer, &wad->overlay.bitmap_info, DIB_RGB_COLORS, SRCCOPY);
+	}
+
+	EndPaint(window, &ps);
+}
+
+force_inline
+void reset_current_pixel_buffer(u8* original_buffer, u8* current_buffer, u32 size){
+    memcpy(current_buffer, original_buffer, size);
+}
+
 LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM lparam){
 
 	WAD* wad = (WAD*)GetWindowLongPtrW(window, GWLP_USERDATA);
 
 	switch (msg) {
 		case WM_PAINT: {
-			PAINTSTRUCT ps;
-			HDC			hdc = BeginPaint(window, &ps);
+            
+            if (left_mouse_button_down){
+                display_buffer(window, wad, wad->overlay.current_pixel_buffer);
+            } else {
+                display_buffer(window, wad, wad->overlay.original_pixel_buffer);
+            }
 
-			if (wad->overlay.pixels != NULL) {
-
-				StretchDIBits(hdc, 0, 0, wad->screen.width, wad->screen.height, // Destination
-							  0, 0, wad->screen.width, wad->screen.height,	  // Source
-							  wad->overlay.pixels, &wad->overlay.bitmap_info, DIB_RGB_COLORS, SRCCOPY);
-			}
-
-			EndPaint(window, &ps);
 			return 0;
 		}
 		case WM_KEYDOWN: {
@@ -121,8 +137,9 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 		} break;
 
         case WM_LBUTTONDOWN: {
-			start_x	   = (u32)(lparam & ((1ull << 16) - 1));
-			start_y	   = (u32)(lparam >> 16);
+			left_mouse_button_down = 1;
+			start_x				   = (u32)(lparam & ((1ull << 16) - 1));
+			start_y				   = (u32)(lparam >> 16);
 
 			return 0;
         } break;
@@ -132,12 +149,23 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 				u32 curr_x = (u32)(lparam & ((1ull << 16) - 1));
 				u32 curr_y = (u32)(lparam >> 16);
 
-				// rect_bright_effect(wad->overlay.pixels, wad->overlay.stride, start_x, start_y, curr_x, curr_y, 1.857f);
-				// InvalidateRect(wad->overlay.handle, NULL, FALSE);
+				rect_bright_effect(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.stride, start_x, start_y, curr_x, curr_y, 2.7f);
+				InvalidateRect(wad->overlay.handle, NULL, FALSE);
 			}
 
             return 0;
         } break;
+
+		case WM_LBUTTONUP: {
+			left_mouse_button_down = 0;
+			start_x				   = 0;
+			start_y				   = 0;
+
+            reset_current_pixel_buffer(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.image_size);
+			InvalidateRect(wad->overlay.handle, NULL, FALSE);
+
+			return 0;
+		} break;
 
 		case WM_CLOSE: {
 			DestroyWindow(window);
@@ -154,7 +182,7 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 	}
 }
 
-u32 capture_entire_screen(Arena* arena, WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc, HBITMAP bitmap, u8** pixels){
+u32 capture_entire_screen(Arena* arena, WAD* wad, HDC screen_dc, HDC overlay_dc, HDC memory_dc, HBITMAP bitmap, u8** pixels_1, u8** pixels_2){
     if (!screen_dc || !overlay_dc || !memory_dc || !bitmap){
         fprintf(stderr, "[ERROR] : Argument(s) is/are invalid\n");
         return 0; 
@@ -170,11 +198,14 @@ u32 capture_entire_screen(Arena* arena, WAD* wad, HDC screen_dc, HDC overlay_dc,
     
     SelectObject(memory_dc, old_bitmap);
 	
-    if ((*pixels) == NULL){
-        *pixels = arena_push_array(arena, char, wad->overlay.bitmap_info.bmiHeader.biSizeImage);
+    if (((*pixels_1) == NULL) && (*(pixels_2) == NULL)){
+        *pixels_1 = arena_push_array(arena, char, 2 * wad->overlay.bitmap_info.bmiHeader.biSizeImage);
+        *pixels_2 = *pixels_1 + wad->overlay.bitmap_info.bmiHeader.biSizeImage;
     }
     
-    u32 lines = GetDIBits(screen_dc, bitmap, 0, (UINT)wad->screen.height, *pixels, &wad->overlay.bitmap_info, DIB_RGB_COLORS);
+    u32 lines = GetDIBits(screen_dc, bitmap, 0, (UINT)wad->screen.height, *pixels_1, &wad->overlay.bitmap_info, DIB_RGB_COLORS);
+    memcpy(*pixels_2, *pixels_1, wad->overlay.bitmap_info.bmiHeader.biSizeImage);
+
     if (lines != wad->screen.height){
         fprintf(stderr, "[ERROR] : GetDIBits failed: %lu\n", GetLastError());
         return 0;
@@ -207,8 +238,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
 	if (!RegisterHotKey(NULL, START_HOTKEY_ID, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, VK_RETURN) ||
-		!RegisterHotKey(NULL, CLOSE_HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, 'Q')) {
-
+		!RegisterHotKey(NULL, CLOSE_HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, 'Q')) 
+    {
 		MessageBoxW(NULL, L"Failed to register start hotkey", L"ERROR", MB_OK | MB_ICONERROR);
 		exit(1);
 	}
@@ -235,11 +266,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         if(msg.message == WM_HOTKEY){
             if(msg.wParam == START_HOTKEY_ID){
 
-                if(!capture_entire_screen(arena, wad, screen_dc, overlay_dc, memory_dc, bitmap, &wad->overlay.pixels)){
+                if(!capture_entire_screen(arena, wad, screen_dc, overlay_dc, memory_dc, bitmap, &wad->overlay.original_pixel_buffer, &wad->overlay.current_pixel_buffer)){
                     fprintf(stderr, "[ERROR] : Unable to capture screen\n");
                     exit(1);
                 }
-                if(!rect_shadow_effect(wad->overlay.pixels, wad->overlay.stride, 0, 0, wad->screen.width - 1, wad->screen.height - 1, 0.3f)){
+				if (!rect_shadow_effect(wad->overlay.original_pixel_buffer, wad->overlay.stride, 0, 0, wad->screen.width - 1, wad->screen.height - 1, 0.6f) ||
+					!rect_shadow_effect(wad->overlay.current_pixel_buffer, wad->overlay.stride, 0, 0, wad->screen.width - 1, wad->screen.height - 1, 0.6f))
+			    {
                     fprintf(stderr, "[ERROR] : Unable to apply shadow effect\n");
                 }
 
