@@ -49,10 +49,20 @@ typedef struct {
 //                   globals
 // ==============================================
 
-u32 start_x				   = 0;
-u32 start_y				   = 0;
-u8	left_mouse_button_down = 0;
+u32 start_x = 0;
+u32 start_y = 0;
+u32 curr_x	= 0;
+u32 curr_y	= 0;
 
+u32 top_x	 = 0;
+u32 top_y	 = 0;
+u32 bottom_x = 0;
+u32 bottom_y = 0;
+
+u8	left_mouse_button_down = 0;
+u8	count				   = 0;
+
+RECT rect;
 
 // ==============================================
 //                  functions
@@ -109,9 +119,19 @@ void display_buffer(HWND window, WAD* wad, u8* pixel_buffer){
 	EndPaint(window, &ps);
 }
 
-force_inline
-void reset_current_pixel_buffer(u8* original_buffer, u8* current_buffer, u32 size){
-    memcpy(current_buffer, original_buffer, size);
+void reset_current_pixel_buffer(u8* original_buffer, u8* current_buffer, u32 stride, u32 top_x, u32 top_y, u32 bottom_x, u32 bottom_y){
+    if (!original_buffer || !current_buffer) {
+        fprintf(stderr, "[ERROR] : Invalid, pixel pointer: %p, %p\n", original_buffer, current_buffer);
+        return;
+    }
+
+    u32 size_to_copy = (bottom_x - top_x + 1) * 4;
+
+ 	for (u32 y = top_y; y <= bottom_y; y++) {
+        u32 offset = y * stride + top_x * 4;
+
+        memcpy(current_buffer + offset, original_buffer + offset, size_to_copy);
+    }
 }
 
 LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM lparam){
@@ -141,27 +161,58 @@ LRESULT CALLBACK overlay_callback(HWND window, UINT msg, WPARAM wparam, LPARAM l
 			start_x				   = (u32)(lparam & ((1ull << 16) - 1));
 			start_y				   = (u32)(lparam >> 16);
 
-			return 0;
+			curr_x = start_x;
+			curr_y = start_y;
+
+			top_x	 = start_x;
+			top_y	 = start_y;
+			bottom_x = curr_x;
+			bottom_y = curr_y;
+
+			count  = 0;
+
+			return 1;
         } break;
 
         case WM_MOUSEMOVE: {
-            if (wparam & MK_LBUTTON){
-				u32 curr_x = (u32)(lparam & ((1ull << 16) - 1));
-				u32 curr_y = (u32)(lparam >> 16);
+            if ((wparam & MK_LBUTTON) && !(count++ & 0b00000011)){
+                reset_current_pixel_buffer(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.stride, top_x, top_y, bottom_x, bottom_y);
+				InvalidateRect(wad->overlay.handle, &rect, FALSE);
 
-				rect_bright_effect(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.stride, start_x, start_y, curr_x, curr_y, 2.7f);
-				InvalidateRect(wad->overlay.handle, NULL, FALSE);
+				curr_x = (u32)(lparam & ((1ull << 16) - 1));
+				curr_y = (u32)(lparam >> 16);
+
+				top_x	 = min(start_x, curr_x);
+				top_y	 = min(start_y, curr_y);
+				bottom_x = max(start_x, curr_x);
+				bottom_y = max(start_y, curr_y);
+
+				rect.left	= top_x;
+				rect.top	= top_y;
+				rect.right	= bottom_x + 1;
+				rect.bottom = bottom_y + 1;
+
+				rect_bright_effect(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.stride, top_x, top_y, bottom_x, bottom_y, 2.7f);
+				InvalidateRect(wad->overlay.handle, &rect, FALSE);
 			}
 
             return 0;
         } break;
 
 		case WM_LBUTTONUP: {
-			left_mouse_button_down = 0;
+            reset_current_pixel_buffer(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.stride, top_x, top_y, bottom_x, bottom_y);
+		
+            left_mouse_button_down = 0;
 			start_x				   = 0;
 			start_y				   = 0;
+			curr_x				   = 0;
+			curr_y				   = 0;
+			count				   = 0;
+			top_x				   = 0; 
+			top_y				   = 0; 
+			bottom_x			   = 0; 
+			bottom_y			   = 0; 
 
-            reset_current_pixel_buffer(wad->overlay.original_pixel_buffer, wad->overlay.current_pixel_buffer, wad->overlay.image_size);
 			InvalidateRect(wad->overlay.handle, NULL, FALSE);
 
 			return 0;

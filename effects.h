@@ -31,20 +31,14 @@ int rect_shadow_effect(u8* pixel, u32 stride, u32 xi, u32 yi, u32 xf, u32 yf, f3
 }
 
 
-int rect_bright_effect(u8* pixel_1, u8* pixel_2, u32 stride, u32 xi, u32 yi, u32 xf, u32 yf, f32 brightness_level) {
+int rect_bright_effect(u8* pixel_1, u8* pixel_2, u32 stride, u32 top_x, u32 top_y, u32 bottom_x, u32 bottom_y, f32 brightness_level) {
     if (!pixel_1 || !pixel_2) {
         fprintf(stderr, "[ERROR] : Invalid, pixel pointer: %p, %p\n", pixel_1, pixel_2);
         return 0;
     }
 
-    u32 X_i = min(xi, xf);
-    u32 Y_i = min(yi, yf);
-
-	u32 Xf	= max(xi, xf);
-	u32 Yf	= max(yi, yf);
-
-	for (u32 y = Y_i; y <= Yf; y++) {
-        for (u32 x = X_i; x <= Xf; x++) {
+	for (u32 y = top_y; y <= bottom_y; y++) {
+        for (u32 x = top_x; x <= bottom_x; x++) {
             u32 index = y * stride + x * 4;
 
             pixel_2[index + 0] = (u8)min(255.0f, pixel_1[index + 0] * brightness_level);
